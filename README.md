@@ -18,7 +18,5 @@ Run from the project root in PowerShell:
 
 ```powershell
 .\gradlew.bat clean build
-Copy-Item ".\build\libs\Infa-Storage-1.0.1.jar" ".\server\plugins\Infa-Storage-1.0.1.jar" -Force
-
 ```
 
