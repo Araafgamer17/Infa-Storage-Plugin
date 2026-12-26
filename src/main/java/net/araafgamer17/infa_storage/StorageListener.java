@@ -5,6 +5,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
@@ -13,10 +14,13 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockDamageEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.player.PlayerAnimationEvent;
+import org.bukkit.event.player.PlayerAnimationType;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
@@ -24,7 +28,9 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public final class StorageListener implements Listener {
@@ -32,10 +38,19 @@ public final class StorageListener implements Listener {
     private final InfaStoragePlugin plugin;
     private final NetworkManager networkManager;
 
+    // Tracks mining progress (0.0 -> 1.0) per "world:x:y:z"
+    private final Map<String, Float> breakProgress = new HashMap<>();
+    private final Map<UUID, Location> activeMiningBlock = new HashMap<>();
+    private final Map<UUID, Long> lastSwingTick = new HashMap<>();
+
     public StorageListener(InfaStoragePlugin plugin, NetworkManager networkManager) {
         this.plugin = plugin;
         this.networkManager = networkManager;
         Bukkit.getScheduler().runTaskTimer(plugin, this::tickSearchRange, 20L, 20L);
+    }
+
+    private String blockKey(Location loc) {
+        return loc.getWorld().getName() + ":" + loc.getBlockX() + ":" + loc.getBlockY() + ":" + loc.getBlockZ();
     }
 
     private void tickSearchRange() {
@@ -92,18 +107,103 @@ public final class StorageListener implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBlockDamage(BlockDamageEvent event) {
+        Block block = event.getBlock();
+        if (block.getType() != Material.BARRIER) return;
+        Location loc = block.getLocation();
+        if (networkManager.getNetwork(loc) == null) return;
+
+        Player player = event.getPlayer();
+        if (player.getGameMode() == GameMode.CREATIVE) {
+            event.setCancelled(true);
+            breakController(block, loc);
+            return;
+        }
+        if (player.getGameMode() != GameMode.SURVIVAL) return;
+
+        event.setCancelled(true);
+        UUID id = player.getUniqueId();
+        Location blockLoc = loc.toBlockLocation();
+        activeMiningBlock.put(id, blockLoc);
+        lastSwingTick.put(id, (long) Bukkit.getCurrentTick());
+
+        String key = blockKey(blockLoc);
+        float next = breakProgress.getOrDefault(key, 0f) + getStoneStep(player);
+        if (next >= 1.0f) {
+            activeMiningBlock.remove(id);
+            breakController(block, blockLoc);
+        } else {
+            breakProgress.put(key, next);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPlayerSwing(PlayerAnimationEvent event) {
+        if (event.getAnimationType() != PlayerAnimationType.ARM_SWING) return;
+        Player player = event.getPlayer();
+        if (player.getGameMode() != GameMode.SURVIVAL) return;
+
+        UUID id = player.getUniqueId();
+        Location target = activeMiningBlock.get(id);
+        if (target == null) return;
+
+        Block lookingAt = player.getTargetBlockExact(6);
+        if (lookingAt == null || !lookingAt.getLocation().toBlockLocation().equals(target)) {
+            activeMiningBlock.remove(id);
+            return;
+        }
+        if (lookingAt.getType() != Material.BARRIER || networkManager.getNetwork(target) == null) {
+            activeMiningBlock.remove(id);
+            return;
+        }
+
+        long now = Bukkit.getCurrentTick();
+        long last = lastSwingTick.getOrDefault(id, now);
+        if (now - last < 3) return;
+        lastSwingTick.put(id, now);
+
+        String key = blockKey(target);
+        float next = breakProgress.getOrDefault(key, 0f) + getStoneStep(player);
+        if (next >= 1.0f) {
+            activeMiningBlock.remove(id);
+            breakController(lookingAt, target);
+        } else {
+            breakProgress.put(key, next);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent event) {
         Block block = event.getBlock();
         if (!isControllerBlock(block)) return;
 
         event.setDropItems(false);
         event.setExpToDrop(0);
+        event.setCancelled(true);
+        breakController(block, block.getLocation());
+    }
 
-        Location loc = block.getLocation();
-        Location dropLoc = loc.clone().add(0.5, 0.5, 0.5);
-        NetworkManager.StorageNetwork net = networkManager.getNetwork(loc);
+    private float getStoneStep(Player player) {
+        Material tool = player.getInventory().getItemInMainHand().getType();
+        return switch (tool) {
+            case NETHERITE_PICKAXE -> 0.34f;
+            case DIAMOND_PICKAXE -> 0.28f;
+            case IRON_PICKAXE -> 0.22f;
+            case STONE_PICKAXE, COPPER_PICKAXE -> 0.16f;
+            case WOODEN_PICKAXE -> 0.11f;
+            default -> 0.04f;
+        };
+    }
 
-        plugin.getTextureHook().clearDisplaysNear(loc);
+    private void breakController(Block block, Location loc) {
+        Location blockLoc = loc.toBlockLocation();
+        breakProgress.remove(blockKey(blockLoc));
+        activeMiningBlock.values().removeIf(target -> target.equals(blockLoc));
+
+        Location dropLoc = blockLoc.clone().add(0.5, 0.5, 0.5);
+        NetworkManager.StorageNetwork net = networkManager.getNetwork(blockLoc);
+
+        plugin.getTextureHook().clearDisplaysNear(blockLoc);
 
         if (net != null) {
             for (NetworkManager.DiskSlot slot : net.getDisks()) {
@@ -119,9 +219,7 @@ public final class StorageListener implements Listener {
         block.getWorld().dropItemNaturally(dropLoc, controllerDrop);
 
         block.setType(Material.AIR, false);
-        event.setCancelled(true);
-
-        networkManager.removeNetwork(loc);
+        networkManager.removeNetwork(blockLoc);
         networkManager.saveNetworks();
     }
 
@@ -157,7 +255,7 @@ public final class StorageListener implements Listener {
                 networkManager.openGrid(player, loc);
             }
             case LEFT_CLICK_BLOCK -> {
-                // Allow normal Survival mining (Iron Block speed & BlockBreakEvent)
+                // Handled by onBlockDamage / onPlayerSwing for Survival mining
             }
             default -> { }
         }
