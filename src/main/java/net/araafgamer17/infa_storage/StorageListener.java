@@ -105,6 +105,10 @@ public final class StorageListener implements Listener {
 
         plugin.getTextureHook().clearDisplaysNear(loc);
 
+        // Clear the block first so vanilla/other listeners cannot drop an Iron Block
+        block.setType(Material.AIR, false);
+        event.setCancelled(true);
+
         if (net != null) {
             for (NetworkManager.DiskSlot slot : net.getDisks()) {
                 ItemStack diskItem = networkManager.buildDiskItemFromSlot(slot);
@@ -118,7 +122,6 @@ public final class StorageListener implements Listener {
         clearGlint(controllerDrop);
         block.getWorld().dropItemNaturally(dropLoc, controllerDrop);
 
-        block.setType(Material.AIR, false);
         networkManager.removeNetwork(loc);
         networkManager.saveNetworks();
     }
