@@ -72,7 +72,7 @@ public final class StorageListener implements Listener {
     private boolean isControllerBlock(Block block) {
         if (block == null) return false;
         Material type = block.getType();
-        if (type != Material.IRON_BLOCK && type != Material.LODESTONE) return false;
+        if (type != Material.BARRIER && type != Material.LODESTONE) return false;
         return networkManager.getNetwork(block.getLocation()) != null;
     }
 
@@ -85,7 +85,7 @@ public final class StorageListener implements Listener {
         if (!"controller".equals(type)) return;
 
         Block placed = event.getBlockPlaced();
-        placed.setType(Material.IRON_BLOCK, false);
+        placed.setType(Material.BARRIER, false);
         Location loc = placed.getLocation();
         networkManager.createOrGetNetwork(loc);
         event.getPlayer().sendMessage(Component.text("Storage Controller online.", NamedTextColor.GREEN));
@@ -105,10 +105,6 @@ public final class StorageListener implements Listener {
 
         plugin.getTextureHook().clearDisplaysNear(loc);
 
-        // Clear the block first so vanilla/other listeners cannot drop an Iron Block
-        block.setType(Material.AIR, false);
-        event.setCancelled(true);
-
         if (net != null) {
             for (NetworkManager.DiskSlot slot : net.getDisks()) {
                 ItemStack diskItem = networkManager.buildDiskItemFromSlot(slot);
@@ -121,6 +117,9 @@ public final class StorageListener implements Listener {
         controllerDrop.setAmount(1);
         clearGlint(controllerDrop);
         block.getWorld().dropItemNaturally(dropLoc, controllerDrop);
+
+        block.setType(Material.AIR, false);
+        event.setCancelled(true);
 
         networkManager.removeNetwork(loc);
         networkManager.saveNetworks();
