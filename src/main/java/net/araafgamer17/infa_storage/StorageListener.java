@@ -12,6 +12,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.inventory.ClickType;
@@ -114,17 +115,26 @@ public final class StorageListener implements Listener {
         Block clicked = event.getClickedBlock();
         if (clicked == null || !isControllerBlock(clicked)) return;
 
-        event.setCancelled(true);
         Player player = event.getPlayer();
         Location loc = clicked.getLocation();
-        if (!networkManager.isWithinRange(player, loc)) {
-            player.sendMessage(Component.text(
-                "Move within 4-5 blocks of the Storage Controller.",
-                NamedTextColor.RED
-            ));
-            return;
+
+        switch (event.getAction()) {
+            case RIGHT_CLICK_BLOCK -> {
+                event.setCancelled(true);
+                if (!networkManager.isWithinRange(player, loc)) {
+                    player.sendMessage(Component.text(
+                        "Move within 4-5 blocks of the Storage Controller.",
+                        NamedTextColor.RED
+                    ));
+                    return;
+                }
+                networkManager.openGrid(player, loc);
+            }
+            case LEFT_CLICK_BLOCK -> {
+                // Allow normal Survival block breaking (Iron Block mining & BlockBreakEvent)
+            }
+            default -> { }
         }
-        networkManager.openGrid(player, loc);
     }
 
     @EventHandler(ignoreCancelled = true)
