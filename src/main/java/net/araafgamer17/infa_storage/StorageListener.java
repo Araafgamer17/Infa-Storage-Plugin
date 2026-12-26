@@ -12,7 +12,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
-import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.inventory.ClickType;
@@ -43,7 +42,6 @@ public final class StorageListener implements Listener {
         for (Player player : Bukkit.getOnlinePlayers()) {
             UUID id = player.getUniqueId();
             if (!networkManager.isAwaitingSearch(id)) continue;
-            // Cancel if player has no nearby controller in range
             boolean nearAny = false;
             for (var world : Bukkit.getWorlds()) {
                 if (!world.equals(player.getWorld())) continue;
@@ -72,7 +70,9 @@ public final class StorageListener implements Listener {
     }
 
     private boolean isControllerBlock(Block block) {
-        if (block == null || block.getType() != Material.LODESTONE) return false;
+        if (block == null) return false;
+        Material type = block.getType();
+        if (type != Material.IRON_BLOCK && type != Material.LODESTONE) return false;
         return networkManager.getNetwork(block.getLocation()) != null;
     }
 
@@ -85,7 +85,7 @@ public final class StorageListener implements Listener {
         if (!"controller".equals(type)) return;
 
         Block placed = event.getBlockPlaced();
-        placed.setType(Material.LODESTONE);
+        placed.setType(Material.IRON_BLOCK, false);
         Location loc = placed.getLocation();
         networkManager.createOrGetNetwork(loc);
         event.getPlayer().sendMessage(Component.text("Storage Controller online.", NamedTextColor.GREEN));
@@ -97,16 +97,40 @@ public final class StorageListener implements Listener {
         if (!isControllerBlock(block)) return;
 
         event.setDropItems(false);
+        event.setExpToDrop(0);
+
         Location loc = block.getLocation();
+        Location dropLoc = loc.clone().add(0.5, 0.5, 0.5);
         NetworkManager.StorageNetwork net = networkManager.getNetwork(loc);
+
+        plugin.getTextureHook().clearDisplaysNear(loc);
+
         if (net != null) {
             for (NetworkManager.DiskSlot slot : net.getDisks()) {
                 ItemStack diskItem = networkManager.buildDiskItemFromSlot(slot);
-                block.getWorld().dropItemNaturally(loc.clone().add(0.5, 0.5, 0.5), diskItem);
+                clearGlint(diskItem);
+                block.getWorld().dropItemNaturally(dropLoc, diskItem);
             }
-            block.getWorld().dropItemNaturally(loc.clone().add(0.5, 0.5, 0.5), plugin.createControllerItem());
         }
+
+        ItemStack controllerDrop = plugin.createControllerItem();
+        controllerDrop.setAmount(1);
+        clearGlint(controllerDrop);
+        block.getWorld().dropItemNaturally(dropLoc, controllerDrop);
+
+        block.setType(Material.AIR, false);
         networkManager.removeNetwork(loc);
+        networkManager.saveNetworks();
+    }
+
+    private void clearGlint(ItemStack stack) {
+        if (stack == null || stack.getType() == Material.AIR) return;
+        stack.editMeta(meta -> {
+            meta.setEnchantmentGlintOverride(false);
+            for (var ench : new ArrayList<>(meta.getEnchants().keySet())) {
+                meta.removeEnchant(ench);
+            }
+        });
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -131,7 +155,7 @@ public final class StorageListener implements Listener {
                 networkManager.openGrid(player, loc);
             }
             case LEFT_CLICK_BLOCK -> {
-                // Allow normal Survival block breaking (Iron Block mining & BlockBreakEvent)
+                // Allow normal Survival mining (Iron Block speed & BlockBreakEvent)
             }
             default -> { }
         }
@@ -156,13 +180,11 @@ public final class StorageListener implements Listener {
         int rawSlot = event.getRawSlot();
         int topSize = event.getView().getTopInventory().getSize();
 
-        // Clicking top grid slots (0..53)
         if (rawSlot >= 0 && rawSlot < topSize) {
             if (rawSlot < 45) {
                 ItemStack clicked = event.getCurrentItem();
                 if (clicked == null || clicked.getType() == Material.AIR) return;
 
-                // Reconstruct clean item without appended lore lines if needed
                 ItemStack template = clicked.clone();
                 template.editMeta(meta -> {
                     List<Component> lore = meta.hasLore() ? new ArrayList<>(meta.lore()) : new ArrayList<>();
@@ -212,7 +234,6 @@ public final class StorageListener implements Listener {
             return;
         }
 
-        // Clicking player's bottom inventory while Grid is open -> deposit items (never eject disks from grid)
         ItemStack invItem = event.getCurrentItem();
         if (invItem == null || invItem.getType() == Material.AIR) return;
 
@@ -229,7 +250,9 @@ public final class StorageListener implements Listener {
             return;
         }
 
-        int amountToMove = event.isShiftClick() ? invItem.getAmount() : Math.min(invItem.getAmount(), event.isRightClick() ? 1 : invItem.getAmount());
+        int amountToMove = event.isShiftClick()
+            ? invItem.getAmount()
+            : Math.min(invItem.getAmount(), event.isRightClick() ? 1 : invItem.getAmount());
         int inserted = net.insert(invItem, amountToMove);
         if (inserted > 0) {
             int left = invItem.getAmount() - inserted;
@@ -265,14 +288,12 @@ public final class StorageListener implements Listener {
         int topSize = event.getView().getTopInventory().getSize();
 
         if (rawSlot >= 0 && rawSlot < topSize) {
-            // Back to Grid button
             if (rawSlot == 22) {
                 player.setItemOnCursor(null);
                 networkManager.openGrid(player, loc);
                 return;
             }
 
-            // Hopper button (slot 26): move cursor disk into player inventory
             if (rawSlot == 26) {
                 ItemStack cursor = event.getCursor();
                 if (cursor == null || cursor.getType() == Material.AIR) {
@@ -289,12 +310,10 @@ public final class StorageListener implements Listener {
                 return;
             }
 
-            // Disk slots 0..9
-            if (rawSlot >= 0 && rawSlot < NetworkManager.StorageNetwork.MAX_DISKS) {
+            if (rawSlot < NetworkManager.StorageNetwork.MAX_DISKS) {
                 List<NetworkManager.DiskSlot> disks = net.getDisks();
                 ItemStack cursor = event.getCursor();
 
-                // Filled slot -> pick disk onto cursor
                 if (rawSlot < disks.size()) {
                     if (cursor != null && cursor.getType() != Material.AIR) {
                         player.sendMessage(Component.text(
@@ -316,7 +335,6 @@ public final class StorageListener implements Listener {
                     return;
                 }
 
-                // Empty slot -> if cursor holds a storage disk, insert it
                 if (cursor != null && cursor.getType() != Material.AIR && cursor.hasItemMeta()) {
                     String type = cursor.getItemMeta().getPersistentDataContainer()
                         .get(plugin.getItemTypeKey(), PersistentDataType.STRING);
@@ -346,7 +364,6 @@ public final class StorageListener implements Listener {
             return;
         }
 
-        // Clicking a storage disk in player's own inventory while in Disk Slots Menu -> insert into network
         ItemStack invItem = event.getCurrentItem();
         if (invItem == null || invItem.getType() == Material.AIR || !invItem.hasItemMeta()) return;
         String type = invItem.getItemMeta().getPersistentDataContainer()
